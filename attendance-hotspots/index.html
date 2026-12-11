@@ -3,7 +3,7 @@
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin=""><style>body{font-family:Poppins,Arial,sans-serif;margin:24px;color:#18233a}h1{color:#00237a;margin-bottom:8px}.notice{border-left:4px solid #a96a00;background:#fff7e5;padding:12px;margin:12px 0}label{display:block;font-weight:bold}select{padding:8px;max-width:100%}.controls{display:flex;flex-wrap:wrap;gap:22px;margin:16px 0}#map{height:800px;width:100%;background:#eee}#map:fullscreen{width:100%;height:100%!important}#map.expanded{position:fixed;inset:0;width:100vw;height:100vh!important;z-index:99999}.shield{background:#ffd700;color:#c8102e;font-weight:900;font-size:19px;text-align:center;line-height:26px;border:2px solid #c8102e;border-radius:8px}.leaflet-bar button{background:white;border:0;width:30px;height:30px;cursor:pointer;font-size:20px}.legend{background:white;padding:10px;border-radius:4px;line-height:1.8}</style></head>
 <body><h1>Region South Attendance Hotspots</h1><div class="notice"><strong>Demonstration only — simulated data.</strong> This preview contains no LAUSD student records or actual attendance statistics. Production data is not yet approved for publication.</div><p>Explore sample geographic attendance patterns. Use the map layers to switch basemaps. Hover over a sample school marker for its label.</p>
 <div class="controls"><div><label for="resolution">Hexagon size (flat-to-flat width)</label><select id="resolution"><option value="250">250 m — 0.0209 sq mi — City blocks</option><option value="500">500 m — 0.0836 sq mi — Small neighborhood</option><option value="1000" selected>1,000 m — 0.3344 sq mi — Large neighborhood</option><option value="2000">2,000 m — 1.3375 sq mi — Multiple neighborhoods</option></select></div><div><label for="height">Map height: <span id="heightLabel">800</span> px</label><input id="height" type="range" min="400" max="1200" step="100" value="800"></div></div>
-<div id="map" aria-label="Simulated attendance map"></div><p>Boundary: supplied LAUSD KMZ, simplified for web display. Geographic descriptors are approximate. Production resolutions and filters require disclosure review before release.</p>
+<div id="map" aria-label="Simulated attendance map"></div><p>Boundary: supplied LAUSD KMZ, simplified for web display. Geographic descriptors are approximate. Map view filters show dominant categories only, not student counts or percentages. Production resolutions and filters require disclosure review before release.</p>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
 <script>
 const map=L.map('map').setView([33.98,-118.27],11);
@@ -23,9 +23,11 @@ async function loadApprovedRelease(){
     if(response.status===404)return;
     if(!response.ok)throw Error('Manifest unavailable');
     const m=await response.json();
-    if(![1000,2000].includes(m.width_m)||typeof m.snapshot!=='string'||m.hotspots!=='hotspots.geojson'||m.schools!=='schools.json'||m.boundary!=='boundary.geojson')throw Error('Unsupported release manifest');
+    if(m.schools!=='schools.json'||m.boundary!=='boundary.geojson')throw Error('Unsupported release manifest');
+    const releases=m.schema_version===3?m.releases:[{snapshot:m.snapshot,campus:'All campuses',campus_code:'ALL',width_m:m.width_m,hotspots:m.hotspots}];
+    if(!Array.isArray(releases)||!releases.length||!releases.every(x=>typeof x.snapshot==='string'&&typeof x.campus==='string'&&typeof x.campus_code==='string'&&[100,250,500,1000,2000].includes(x.width_m)&&/^hotspots(?:_[0-9]{4,})?\.geojson$/.test(x.hotspots)))throw Error('Invalid release index');
     const read=async name=>{const r=await fetch('./data/'+name,{cache:'no-store'});if(!r.ok)throw Error(name+' unavailable');return r.json()};
-    const [g,s,b]=await Promise.all([read(m.hotspots),read(m.schools),read(m.boundary)]);
+    const [g,s,b]=await Promise.all([read(releases[0].hotspots),read(m.schools),read(m.boundary)]);
     const bands={Chronic:'#c62828',Basic:'#f5c518',Proficient:'#218547',Tie:'#737373'};
     if(g.type!=='FeatureCollection'||!g.features.length||!g.features.every(f=>f.geometry?.type==='Polygon'&&Object.keys(f.properties||{}).length===1&&Object.hasOwn(bands,f.properties.dominant)))throw Error('Invalid hotspot release');
     if(!Array.isArray(s)||!s.length||!s.every(x=>typeof x.campus==='string'&&Number.isFinite(x.latitude)&&Number.isFinite(x.longitude)))throw Error('Invalid schools');
@@ -35,12 +37,26 @@ async function loadApprovedRelease(){
     const grouped=new Map();s.forEach(x=>{const k=x.latitude+','+x.longitude;if(!grouped.has(k))grouped.set(k,{lat:x.latitude,lng:x.longitude,names:new Set()});grouped.get(k).names.add(x.campus)});
     const schoolLayer=L.layerGroup();grouped.forEach(x=>{const label=document.createElement('div');label.textContent=[...x.names].join(' / ');L.marker([x.lat,x.lng],{icon:logo}).bindTooltip(label).bindPopup(label.cloneNode(true)).addTo(schoolLayer)});
     const border=L.geoJSON(b,{style:{color:'#00237A',weight:3,fill:false,interactive:false}});
-    const select=document.getElementById('resolution');select.removeEventListener('change',draw);select.replaceChildren(new Option(m.width_m.toLocaleString()+' m — '+(m.width_m===1000?'0.3344 sq mi — Large neighborhood':'1.3375 sq mi — Multiple neighborhoods'),String(m.width_m)));select.disabled=true;
-    cells.clearLayers();hot.addTo(cells);schools.clearLayers();schoolLayer.addTo(schools);
+    const select=document.getElementById('resolution');select.removeEventListener('change',draw);
+    const mk=(id,label)=>{const wrap=document.createElement('div'),l=document.createElement('label'),e=document.createElement('select');l.htmlFor=id;l.textContent=label;e.id=id;wrap.append(l,e);document.querySelector('.controls').insertBefore(wrap,select.parentElement);return e};
+    const snap=mk('snapshot','Attendance snapshot'),camp=mk('campus','Campus'),view=mk('bandview','Map view');
+    const options=(el,items,preferred)=>{el.replaceChildren(...items.map(([v,l])=>new Option(l,v)));if(items.some(([v])=>v===preferred))el.value=preferred;el.disabled=items.length<2;};
+    const uniq=a=>[...new Set(a)];
+    const desc={100:'0.0033 sq mi | Small residential cluster',250:'0.0209 sq mi | One to several city blocks',500:'0.0836 sq mi | Small neighborhood',1000:'0.3344 sq mi | Large neighborhood',2000:'1.3375 sq mi | Multiple neighborhoods'};
+    options(snap,uniq(releases.map(x=>x.snapshot)).sort().reverse().map(x=>[x,x]),releases[0].snapshot);
+    options(view,[['all','Most common band'],['Chronic','Chronic-dominant cells'],['Basic','Basic-dominant cells'],['Proficient','Proficient-dominant cells'],['Tie','Tied cells']],'all');
+    function updateWidths(){const a=releases.filter(x=>x.snapshot===snap.value&&x.campus_code===camp.value);options(select,uniq(a.map(x=>x.width_m)).sort((a,b)=>a-b).map(x=>[String(x),x.toLocaleString()+' m | '+desc[x]]),select.value);}
+    function updateCampuses(){const a=releases.filter(x=>x.snapshot===snap.value),u=new Map(a.map(x=>[x.campus_code,x.campus]));options(camp,[...u].sort((a,b)=>a[0]==='ALL'?-1:b[0]==='ALL'?1:a[1].localeCompare(b[1])),camp.value);updateWidths();}
+    updateCampuses();
+    let ticket=0, current=null, currentFile=null;
+    function paint(){if(!current)return;cells.clearLayers();L.geoJSON(current,{filter:f=>view.value==='all'||f.properties.dominant===view.value,style:f=>({color:'#545454',weight:1,fillColor:bands[f.properties.dominant],fillOpacity:.7}),onEachFeature:(f,l)=>l.bindTooltip('Most common attendance band: '+f.properties.dominant)}).addTo(cells);}
+    async function choose(){const seq=++ticket,x=releases.find(x=>x.snapshot===snap.value&&x.campus_code===camp.value&&String(x.width_m)===select.value);if(!x)return;cells.clearLayers();current=null;document.querySelector('.notice').textContent='Loading selected aggregate...';try{const data=await read(x.hotspots);if(seq!==ticket)return;if(data.type!=='FeatureCollection'||!data.features.every(f=>f.geometry?.type==='Polygon'&&Object.keys(f.properties||{}).length===1&&Object.hasOwn(bands,f.properties.dominant)))throw Error('Invalid hotspot release');current=data;currentFile=x.hotspots;paint();document.querySelector('.notice').textContent='Attendance snapshot: '+x.snapshot+' | '+x.campus+' | Dominant attendance band only; suppressed areas are not shown.';}catch(e){if(seq===ticket)document.querySelector('.notice').textContent='Selected aggregate could not be loaded.';}}
+    snap.onchange=()=>{updateCampuses();choose()};camp.onchange=()=>{updateWidths();choose()};select.onchange=choose;view.onchange=paint;
+    schools.clearLayers();schoolLayer.addTo(schools);
     map.removeLayer(boundary);border.addTo(map);
     layers.removeLayer(boundary);layers.removeLayer(cells);layers.removeLayer(schools);layers.addOverlay(border,'Region South boundary');layers.addOverlay(cells,'Attendance hotspots');layers.addOverlay(schools,'Schools');
     map.fitBounds(border.getBounds().extend(hot.getBounds()),{padding:[12,12]});
-    document.querySelector('.notice').textContent='Attendance snapshot: '+m.snapshot+' | Regionwide dominant attendance band | Screened aggregate release; suppressed areas are not shown.';
+    await choose();
     document.querySelector('.notice').nextElementSibling.textContent='Explore geographic attendance patterns across Region South. Hover over a school marker to see its campus name.';
     document.querySelector('.legend b').textContent='Most common attendance band';
     document.querySelector('.legend').append(document.createElement('br'),document.createTextNode('■ Tie (gray)'));
