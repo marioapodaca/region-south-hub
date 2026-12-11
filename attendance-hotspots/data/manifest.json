@@ -1,0 +1,7 @@
+{
+  "snapshot": "2026-2027 | 2026-12-09",
+  "width_m": 1000,
+  "hotspots": "hotspots.geojson",
+  "schools": "schools.json",
+  "boundary": "boundary.geojson"
+}
